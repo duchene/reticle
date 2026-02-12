@@ -1,0 +1,30 @@
+Package: reticle
+Title: Detecting Reticulation Processes in Genetic Sequence Alignments
+Version: 0.1.0
+Authors@R: person("David", "Duchene", email = "duchenedavid@gmail.com",
+                  role = c("aut", "cre"))
+Description: Classifies quartet-level phylogenetic conflict in sequence
+    alignments into distinct evolutionary processes — reticulation
+    (hybridisation/introgression), incomplete lineage sorting (ILS),
+    substitution saturation, and among-lineage rate variation — using
+    quartet geometry statistics (delta, Q-residual) and a trained random
+    forest classifier. Provides functions for simulation under seven
+    scenarios, quartet-cover sampling, pairwise process-attribution
+    matrices, and diagnostic visualisation.
+License: GPL (>= 3)
+Encoding: UTF-8
+Depends:
+    R (>= 3.5.0)
+Imports:
+    ape,
+    phangorn,
+    randomForest
+Suggests:
+    caret,
+    pROC,
+    dplyr,
+    igraph,
+    RColorBrewer,
+    seqinr
+LazyData: true
+RoxygenNote: 7.3.1

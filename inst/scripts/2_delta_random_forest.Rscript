@@ -1,0 +1,273 @@
+############################################################
+## RANDOM FOREST ON UPDATED SIMULATIONS (7 SCENARIOS)
+############################################################
+
+library(dplyr)
+library(randomForest)
+library(caret)
+library(pROC)
+
+set.seed(2026)
+
+############################################################
+## 1. Feature engineering from res_all
+############################################################
+
+eps <- 1e-8
+
+data_rf <- res_all %>%
+  mutate(
+    log10_Q            = log10(Q + eps),
+    log10_delta_over_Q = log10(delta / (Q + eps))
+  ) %>%
+  select(
+    scenario,
+    noise,
+    # basic Holland/Gray stats
+    delta,
+    Q,
+    mean_pairwise_raw,
+    g,
+    r,
+    mean_sum_norm,
+    # derived
+    log10_Q,
+    log10_delta_over_Q
+  )
+
+# drop bad rows
+is_bad <- !is.finite(data_rf$log10_Q) |
+          !is.finite(data_rf$log10_delta_over_Q) |
+          is.na(data_rf$delta) |
+          is.na(data_rf$mean_pairwise_raw)
+
+data_rf <- data_rf[!is_bad, ]
+data_rf$scenario <- droplevels(data_rf$scenario)
+data_rf$noise    <- droplevels(data_rf$noise)
+
+num_cols <- setdiff(names(data_rf), c("scenario","noise"))
+data_rf[num_cols] <- lapply(data_rf[num_cols], as.numeric)
+
+############################################################
+## 2. Train / test split
+############################################################
+
+n <- nrow(data_rf)
+train_idx <- sample(seq_len(n), size = floor(0.7 * n))
+
+train_rf <- data_rf[train_idx, ]
+test_rf  <- data_rf[-train_idx, ]
+
+############################################################
+## 3. Fit Random Forest classifier
+############################################################
+
+rf_formula <- scenario ~ log10_delta_over_Q + mean_pairwise_raw +
+                           delta + log10_Q + g + r + mean_sum_norm
+
+rf_model <- randomForest(
+  rf_formula,
+  data       = train_rf,
+  ntree      = 600,
+  mtry       = 3,
+  importance = TRUE
+)
+
+print(rf_model)
+
+############################################################
+## 4. Test-set prediction & confusion matrix
+############################################################
+
+test_pred <- predict(rf_model, newdata = test_rf)
+
+cm <- confusionMatrix(test_pred, test_rf$scenario)
+print(cm)
+
+############################################################
+## 5. Variable importance
+############################################################
+
+print(importance(rf_model))               # table
+pdf("2_variable_importance.pdf", height = 4, width = 8, useDingbats = F)
+varImpPlot(rf_model, main = "RF variable importance")
+dev.off()
+
+############################################################
+## 6. Panel of geometric diagnostics (from simulations)
+############################################################
+
+scenario_cols <- c(
+  deep_ILS                 = "black",
+  reticulation             = "red",
+  rate_var                 = "blue",
+  saturation               = "darkgreen",
+  ILS_reticulation         = "orange",
+  reticulation_rate_var    = "purple",
+  reticulation_saturation  = "brown"
+)
+col_vec <- scenario_cols[as.character(data_rf$scenario)]
+
+pch_map <- c(low = 16, medium = 17, high = 15)
+pch_vec <- pch_map[as.character(data_rf$noise)]
+
+par(mfrow = c(2,3))
+
+# (1) delta vs log10 Q
+plot(data_rf$log10_Q, data_rf$delta,
+     col = col_vec, pch = pch_vec,
+     xlab = "log10 Q (normalized)",
+     ylab = "delta (normalized)",
+     main = "delta vs log10 Q")
+legend("topleft", legend = names(scenario_cols),
+       col = scenario_cols, pch = 16, cex = 0.7, bty = "n")
+
+# (2) log10 Q vs depth
+plot(data_rf$mean_pairwise_raw, data_rf$log10_Q,
+     col = col_vec, pch = pch_vec,
+     xlab = "mean raw pairwise distance",
+     ylab = "log10 Q (normalized)",
+     main = "log10 Q vs depth")
+
+# (3) delta vs depth
+plot(data_rf$mean_pairwise_raw, data_rf$delta,
+     col = col_vec, pch = pch_vec,
+     xlab = "mean raw pairwise distance",
+     ylab = "delta (normalized)",
+     main = "delta vs depth")
+
+# (4) log10(delta/Q) vs delta
+plot(data_rf$delta, data_rf$log10_delta_over_Q,
+     col = col_vec, pch = pch_vec,
+     xlab = "delta (normalized)",
+     ylab = "log10(delta / Q)",
+     main = "log10(delta/Q) vs delta")
+
+# (5) log10(delta/Q) vs depth
+plot(data_rf$mean_pairwise_raw, data_rf$log10_delta_over_Q,
+     col = col_vec, pch = pch_vec,
+     xlab = "mean raw pairwise distance",
+     ylab = "log10(delta / Q)",
+     main = "log10(delta/Q) vs depth")
+
+# (6) g vs r
+plot(data_rf$r, data_rf$g,
+     col = col_vec, pch = pch_vec,
+     xlab = "r = (m1 - m3)",
+     ylab = "g = (m1 - m2)",
+     main = "gap vs range (g vs r)")
+
+par(mfrow = c(1,1))
+
+############################################################
+## 7. Partial dependence panels (process × log10(delta/Q))
+############################################################
+
+pdf("2_dependence_delta_over_q.pdf", height = 8, width = 8, useDingbats = F)
+
+par(mfrow = c(2,2))
+
+partialPlot(
+  rf_model,
+  pred.data   = train_rf,
+  x.var       = "log10_delta_over_Q",
+  which.class = "deep_ILS",
+  main        = "PD: deep_ILS vs log10(delta/Q)"
+)
+
+partialPlot(
+  rf_model,
+  pred.data   = train_rf,
+  x.var       = "log10_delta_over_Q",
+  which.class = "reticulation",
+  main        = "PD: reticulation vs log10(delta/Q)"
+)
+
+partialPlot(
+  rf_model,
+  pred.data   = train_rf,
+  x.var       = "log10_delta_over_Q",
+  which.class = "reticulation_rate_var",
+  main        = "PD: reticulation+rate_var vs log10(delta/Q)"
+)
+
+partialPlot(
+  rf_model,
+  pred.data   = train_rf,
+  x.var       = "log10_delta_over_Q",
+  which.class = "ILS_reticulation",
+  main        = "PD: ILS+reticulation vs log10(delta/Q)"
+)
+
+dev.off()
+
+############################################################
+## 8. ROC curves for every scenario vs others
+############################################################
+
+test_prob <- predict(rf_model, newdata = test_rf, type = "prob")
+
+scens <- colnames(test_prob)   # scenario names = probability columns
+roc_list <- vector("list", length(scens))
+names(roc_list) <- scens
+
+# 7 scenarios → 3x3 grid with a couple of empty panels
+
+pdf("1_ROC_curves.pdf", width = 7, height = 7, useDingbats = F)
+
+par(mfrow = c(3,3))
+
+for (sc in scens) {
+  # one-vs-all response
+  resp <- as.numeric(test_rf$scenario == sc)
+  
+  roc_obj <- roc(
+    response  = resp,
+    predictor = test_prob[, sc]
+  )
+  roc_list[[sc]] <- roc_obj
+  
+  plot(
+    roc_obj,
+    main = paste0("ROC: ", sc, " (AUC = ",
+                  round(auc(roc_obj), 3), ")")
+  )
+}
+
+dev.off()
+
+# roc_list now holds the ROC object for each scenario
+# e.g. auc(roc_list[["reticulation"]])
+
+
+
+############################################################
+## 9. Save model for empirical pipeline
+############################################################
+
+saveRDS(rf_model, file = "rf_quartet_process_model_7scen.rds")
+
+############################################################
+## 10. Mock diagnosis example
+############################################################
+
+set.seed(999)
+i <- sample(seq_len(nrow(test_rf)), 1)
+example <- test_rf[i, ]
+
+example_pred <- predict(rf_model, newdata = example, type = "prob")
+example_class <- colnames(example_pred)[which.max(example_pred[1,])]
+
+cat("Mock example diagnosis:\n")
+cat("  True scenario:     ", as.character(example$scenario), "\n")
+cat("  Predicted scenario:", example_class, "\n")
+cat("  Noise level:       ", as.character(example$noise), "\n")
+cat("  Features:\n")
+cat("    mean_pairwise_raw   =", round(example$mean_pairwise_raw, 4), "\n")
+cat("    delta                =", round(example$delta, 4), "\n")
+cat("    log10(Q)             =", round(example$log10_Q, 4), "\n")
+cat("    log10(delta/Q)       =", round(example$log10_delta_over_Q, 4), "\n")
+cat("    g (m1-m2)            =", round(example$g, 4), "\n")
+cat("    r (m1-m3)            =", round(example$r, 4), "\n")
+cat("  Predicted probabilities:\n")
+print(round(example_pred, 3))

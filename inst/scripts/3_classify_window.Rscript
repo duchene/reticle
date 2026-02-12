@@ -1,0 +1,352 @@
+############################################################
+## Load RF model (7 scenarios, incl. reticulation + mixes)
+############################################################
+
+rf_model <- readRDS("rf_quartet_process_model_7scen.rds")
+
+############################################################
+## Quartet-cover: choose quartets so each pair appears
+############################################################
+
+cover4 <- function(x){
+  n <- length(x)
+  if (n < 4) stop("Need at least 4 taxa for quartets.")
+  
+  ps  <- combn(n, 2)
+  lab <- apply(ps, 2, paste, collapse = "-")
+  seen <- rep(FALSE, length(lab))
+  sets <- list()
+  
+  while(any(!seen)){
+    s <- sort(sample(n, 4))
+    sets[[length(sets) + 1L]] <- x[s]
+    p <- combn(s, 2)
+    seen[match(apply(p, 2, paste, collapse = "-"), lab)] <- TRUE
+  }
+  do.call(rbind, sets)   # each row = quartet (taxon labels)
+}
+
+############################################################
+## Quartet statistics for a 4x4 distance submatrix
+############################################################
+
+quartet_stats_from_D <- function(D_4x4, normalize_for_Q = TRUE) {
+  if (any(dim(D_4x4) != 4)) stop("D_4x4 must be 4x4.")
+  if (any(is.na(D_4x4))) return(rep(NA_real_, 11))
+  
+  # mean pairwise distance (depth)
+  upper_vals_raw <- D_4x4[upper.tri(D_4x4)]
+  mean_pairwise_raw <- mean(upper_vals_raw)
+  if (!is.finite(mean_pairwise_raw) || mean_pairwise_raw <= 0) {
+    return(rep(NA_real_, 11))
+  }
+  
+  # normalise for delta/Q
+  D_norm <- D_4x4
+  if (normalize_for_Q) {
+    D_norm <- D_norm / mean_pairwise_raw
+  }
+  
+  d12 <- D_norm[1,2]; d13 <- D_norm[1,3]; d14 <- D_norm[1,4]
+  d23 <- D_norm[2,3]; d24 <- D_norm[2,4]; d34 <- D_norm[3,4]
+  
+  S1 <- d12 + d34  # (1,2 | 3,4)
+  S2 <- d13 + d24  # (1,3 | 2,4)
+  S3 <- d14 + d23  # (1,4 | 2,3)
+  
+  if (any(!is.finite(c(S1,S2,S3)))) {
+    return(rep(NA_real_, 11))
+  }
+  
+  sums <- sort(c(S1,S2,S3), decreasing = TRUE)
+  m1 <- sums[1]; m2 <- sums[2]; m3 <- sums[3]
+  
+  if (abs(m1 - m3) < .Machine$double.eps) {
+    delta <- 0
+  } else {
+    delta <- (m1 - m2) / (m1 - m3)
+  }
+  Q <- (m1 - m2)^2
+  
+  g <- m1 - m2
+  r <- m1 - m3
+  ratio_delta_over_Q <- if (Q == 0) NA_real_ else delta / Q
+  ratio_Q_over_delta <- if (delta == 0) NA_real_ else Q / delta
+  mean_sum_norm <- mean(c(S1,S2,S3))
+  
+  c(m1 = m1,
+    m2 = m2,
+    m3 = m3,
+    delta = delta,
+    Q = Q,
+    g = g,
+    r = r,
+    ratio_delta_over_Q = ratio_delta_over_Q,
+    ratio_Q_over_delta = ratio_Q_over_delta,
+    mean_pairwise_raw = mean_pairwise_raw,
+    mean_sum_norm = mean_sum_norm)
+}
+
+############################################################
+## Classify quartets for ONE distance matrix (one window)
+############################################################
+## D: symmetric distance matrix (taxa x taxa, row/colnames = taxa)
+############################################################
+
+############################################################
+## UPDATED: classify_quartets_for_window with 'tree_like'
+############################################################
+
+classify_quartets_for_window <- function(D, rf_model, window_id = 1,
+                                         Q_tree = 1e-4,
+                                         g_tree = 0.01,
+                                         r_tree = 0.02) {
+  if (is.null(rownames(D)) || is.null(colnames(D))) {
+    stop("Distance matrix must have rownames and colnames (taxon labels).")
+  }
+  if (!all(rownames(D) == colnames(D))) {
+    stop("Row and column names of D must match and be in the same order.")
+  }
+  
+  taxa <- rownames(D)
+  if (length(taxa) < 4) stop("Need at least 4 taxa.")
+  
+  quartet_mat <- cover4(taxa)  # each row = quartet labels
+  eps <- 1e-8
+  results_list <- vector("list", nrow(quartet_mat))
+  k <- 0
+  
+  # figure out which scenario names the RF knows about
+  rf_classes <- colnames(predict(rf_model,
+                                 newdata = data.frame(
+                                   log10_delta_over_Q = 0,
+                                   mean_pairwise_raw  = 0.6,
+                                   delta              = 0.1,
+                                   log10_Q            = -4,
+                                   g                  = 0.01,
+                                   r                  = 0.05,
+                                   mean_sum_norm      = 2
+                                 ),
+                                 type = "prob"))
+  
+  for (i in seq_len(nrow(quartet_mat))) {
+    q <- quartet_mat[i, ]
+    D4 <- D[q, q, drop = FALSE]
+    
+    stats_vec <- quartet_stats_from_D(D4, normalize_for_Q = TRUE)
+    if (all(is.na(stats_vec))) next
+    
+    delta <- as.numeric(stats_vec["delta"])
+    Q     <- as.numeric(stats_vec["Q"])
+    mean_pairwise_raw <- as.numeric(stats_vec["mean_pairwise_raw"])
+    g     <- as.numeric(stats_vec["g"])
+    r     <- as.numeric(stats_vec["r"])
+    mean_sum_norm <- as.numeric(stats_vec["mean_sum_norm"])
+    
+    if (!all(is.finite(c(delta, Q, mean_pairwise_raw, g, r, mean_sum_norm)))) next
+    if (Q < 0) next
+    
+    ## --- NEW: treat very tree-like quartets separately ---
+    if (Q < Q_tree && g < g_tree && r < r_tree) {
+      # perfect/near-perfect tree fit
+      log10_Q            <- log10(Q + eps)  # will be very negative
+      log10_delta_over_Q <- log10( (delta + eps) / (Q + eps) )
+      
+      # prob_* vector: tree_like = 1, others 0
+      prob_tree_like <- 1
+      prob_other <- as.list(rep(0, length(rf_classes)))
+      names(prob_other) <- paste0("prob_", rf_classes)
+      
+      k <- k + 1
+      results_list[[k]] <- data.frame(
+        window   = window_id,
+        quartet  = i,
+        taxon1   = q[1],
+        taxon2   = q[2],
+        taxon3   = q[3],
+        taxon4   = q[4],
+        delta    = delta,
+        Q        = Q,
+        mean_pairwise_raw  = mean_pairwise_raw,
+        log10_Q            = log10_Q,
+        log10_delta_over_Q = log10_delta_over_Q,
+        g                  = g,
+        r                  = r,
+        mean_sum_norm      = mean_sum_norm,
+        predicted_scenario = "tree_like",
+        prob_tree_like     = prob_tree_like,
+        prob_other,
+        stringsAsFactors   = FALSE
+      )
+      next
+    }
+    ## -----------------------------------------------------
+    
+    # for non-tree-like quartets, proceed as before
+    log10_Q            <- log10(Q + eps)
+    log10_delta_over_Q <- log10(delta / (Q + eps))
+    if (!all(is.finite(c(log10_Q, log10_delta_over_Q)))) next
+    
+    feat <- data.frame(
+      log10_delta_over_Q = log10_delta_over_Q,
+      mean_pairwise_raw  = mean_pairwise_raw,
+      delta              = delta,
+      log10_Q            = log10_Q,
+      g                  = g,
+      r                  = r,
+      mean_sum_norm      = mean_sum_norm
+    )
+    
+    prob <- predict(rf_model, newdata = feat, type = "prob")
+    scen <- colnames(prob)
+    class <- scen[which.max(prob[1,])]
+    
+    prob_cols <- as.list(as.numeric(prob[1,]))
+    names(prob_cols) <- paste0("prob_", scen)
+    
+    k <- k + 1
+    results_list[[k]] <- data.frame(
+      window   = window_id,
+      quartet  = i,
+      taxon1   = q[1],
+      taxon2   = q[2],
+      taxon3   = q[3],
+      taxon4   = q[4],
+      delta    = delta,
+      Q        = Q,
+      mean_pairwise_raw  = mean_pairwise_raw,
+      log10_Q            = log10_Q,
+      log10_delta_over_Q = log10_delta_over_Q,
+      g                  = g,
+      r                  = r,
+      mean_sum_norm      = mean_sum_norm,
+      predicted_scenario = class,
+      prob_tree_like     = 0,
+      prob_cols,
+      stringsAsFactors   = FALSE
+    )
+  }
+  
+  if (k == 0) {
+    warning("No usable quartets for this window (all produced non-finite features).")
+    return(NULL)
+  }
+  
+  do.call(rbind, results_list[1:k])
+}
+
+############################################################
+## Aggregate quartets into pairwise conflict/process matrices
+############################################################
+
+build_pairwise_matrices <- function(quartet_df,
+                                    conflict_stat = c("Q","r","delta")) {
+  if (is.null(quartet_df) || nrow(quartet_df) == 0) {
+    stop("quartet_df is empty or NULL.")
+  }
+  conflict_stat <- match.arg(conflict_stat)
+  if (!conflict_stat %in% names(quartet_df)) {
+    stop("conflict_stat ", conflict_stat, " not found in quartet_df.")
+  }
+  
+  # identify probability columns and processes
+  prob_cols_idx <- grep("^prob_", names(quartet_df))
+  if (length(prob_cols_idx) == 0) {
+    stop("No prob_* columns found in quartet_df.")
+  }
+  prob_col_names <- names(quartet_df)[prob_cols_idx]
+  processes <- sub("^prob_", "", prob_col_names)
+  
+  taxa <- sort(unique(unlist(quartet_df[,c("taxon1","taxon2","taxon3","taxon4")])))
+  nt   <- length(taxa)
+  
+  pair_index <- function(a,b) {
+    ia <- match(a, taxa)
+    ib <- match(b, taxa)
+    c(ia, ib)
+  }
+  
+  # conflict matrix now based on chosen conflict_stat
+  conflict_mat <- matrix(0, nt, nt, dimnames = list(taxa, taxa))
+  weight_mat   <- matrix(0, nt, nt, dimnames = list(taxa, taxa))
+  
+  proc_prob_mats <- lapply(processes, function(x) {
+    matrix(0, nt, nt, dimnames = list(taxa, taxa))
+  })
+  names(proc_prob_mats) <- processes
+  
+  proc_weight_mat <- matrix(0, nt, nt, dimnames = list(taxa, taxa))
+  
+  # accumulate info over quartets
+  for (i in seq_len(nrow(quartet_df))) {
+    row <- quartet_df[i, ]
+    qs  <- as.character(unlist(row[c("taxon1","taxon2","taxon3","taxon4")]))
+    
+    conf_val <- as.numeric(row[[conflict_stat]])
+    if (!is.finite(conf_val)) next
+    
+    probs <- sapply(processes, function(p) as.numeric(row[[paste0("prob_", p)]]))
+    
+    pair_combs <- combn(qs, 2, simplify = FALSE)
+    for (p in pair_combs) {
+      idx <- pair_index(p[1], p[2])
+      i1 <- idx[1]; i2 <- idx[2]
+      if (any(is.na(c(i1,i2)))) next
+      
+      # symmetric accumulation for conflict
+      conflict_mat[i1,i2] <- conflict_mat[i1,i2] + conf_val
+      conflict_mat[i2,i1] <- conflict_mat[i2,i1] + conf_val
+      
+      weight_mat[i1,i2] <- weight_mat[i1,i2] + 1
+      weight_mat[i2,i1] <- weight_mat[i2,i1] + 1
+      
+      # symmetric accumulation for process probabilities
+      for (pname in processes) {
+        proc_prob_mats[[pname]][i1,i2] <- proc_prob_mats[[pname]][i1,i2] + probs[pname]
+        proc_prob_mats[[pname]][i2,i1] <- proc_prob_mats[[pname]][i2,i1] + probs[pname]
+      }
+      proc_weight_mat[i1,i2] <- proc_weight_mat[i1,i2] + 1
+      proc_weight_mat[i2,i1] <- proc_weight_mat[i2,i1] + 1
+    }
+  }
+  
+  # average conflict
+  conflict_mat_avg <- conflict_mat
+  ok_conf <- weight_mat > 0
+  conflict_mat_avg[ok_conf] <- conflict_mat[ok_conf] / weight_mat[ok_conf]
+  conflict_mat_avg <- (conflict_mat_avg + t(conflict_mat_avg)) / 2
+  
+  # average process probs
+  for (pname in processes) {
+    m  <- proc_prob_mats[[pname]]
+    ok <- proc_weight_mat > 0
+    m[ok] <- m[ok] / proc_weight_mat[ok]
+    m <- (m + t(m)) / 2
+    proc_prob_mats[[pname]] <- m
+  }
+  
+  # dominant process label per pair
+  process_label_matrix <- matrix(NA_character_, nt, nt,
+                                 dimnames = list(taxa, taxa))
+  for (i in seq_len(nt)) {
+    for (j in seq_len(nt)) {
+      if (i == j) next
+      probs_ij <- sapply(proc_prob_mats, function(m) m[i,j])
+      if (all(is.na(probs_ij))) next
+      best_proc <- names(probs_ij)[which.max(probs_ij)]
+      process_label_matrix[i,j] <- best_proc
+      process_label_matrix[j,i] <- best_proc
+    }
+  }
+  
+  # total conflict per taxon (used to sort taxa)
+  total_conflict <- rowSums(conflict_mat_avg, na.rm = TRUE)
+  names(total_conflict) <- taxa
+  
+  list(
+    conflict_matrix       = conflict_mat_avg,
+    process_prob_matrices = proc_prob_mats,
+    process_label_matrix  = process_label_matrix,
+    total_conflict        = total_conflict
+  )
+}

@@ -1,0 +1,29 @@
+library(phangorn)
+library(seqinr)
+
+dat <- read.FASTA("~/Dropbox/Research/accepted_projects/queue_shuffle/mammals_630sp_15268genes_trimmed.fasta")
+sampletax <- sort(base::sample(1:630, 50, replace = F))
+datcut <- as.matrix(dat)[sampletax,]
+D_win <- as.matrix(dist.logDet(as.phyDat(datcut)))
+#D_win <- as.matrix(dist.hamming(as.phyDat(datcut), ratio = TRUE))
+qdf <- classify_quartets_for_window(D_win, rf_model, window_id = 1)
+mats <- build_pairwise_matrices(qdf, conflict_stat = "r")
+
+
+dat <- read.FASTA("~/Dropbox/Research/accepted_projects/queue_shuffle/marsupials_concatenated.fasta")
+sampletax <- sort(base::sample(1:100, 50, replace = F))
+datcut <- as.matrix(dat)[sampletax,]
+D_win <- as.matrix(dist.logDet(as.phyDat(datcut)))
+#D_win <- as.matrix(dist.hamming(as.phyDat(datcut), ratio = TRUE))
+qdf <- classify_quartets_for_window(D_win, rf_model, window_id = 1)
+mats <- build_pairwise_matrices(qdf, conflict_stat = "r")
+
+
+dat <- read.alignment("~/Dropbox/Research/accepted_projects/queue_shuffle/bacteria.fst", format = "fasta")
+sampletax <- sort(base::sample(1:100, 50, replace = F))
+datcut <- as.matrix(dat)[sampletax,]
+D_win <- as.matrix(dist.logDet(as.phyDat(datcut)))
+#D_win <- as.matrix(dist.hamming(as.phyDat(datcut), ratio = TRUE))
+qdf <- classify_quartets_for_window(D_win, rf_model, window_id = 1)
+mats <- build_pairwise_matrices(qdf, conflict_stat = "r")
+

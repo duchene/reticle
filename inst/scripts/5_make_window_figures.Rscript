@@ -1,0 +1,239 @@
+############################################################
+## Visualising δ–Q-derived pairwise conflict & processes
+## (taxa sorted by total conflict; conflict could be r, delta, or Q)
+############################################################
+
+library(igraph)
+library(RColorBrewer)
+library(grDevices)
+
+conflict_mat         <- mats$conflict_matrix        # now based on r if you chose that
+proc_prob_mats       <- mats$process_prob_matrices
+process_label_matrix <- mats$process_label_matrix
+total_conflict       <- mats$total_conflict
+
+taxa <- names(total_conflict)
+nt   <- length(taxa)
+
+# sort taxa by descending conflict
+ord          <- order(total_conflict, decreasing = TRUE)
+taxa_ord     <- taxa[ord]
+conflict_mat <- conflict_mat[taxa_ord, taxa_ord]
+process_label_matrix <- process_label_matrix[taxa_ord, taxa_ord]
+proc_prob_mats <- lapply(proc_prob_mats, function(m) m[taxa_ord, taxa_ord])
+total_conflict <- total_conflict[taxa_ord]
+
+processes <- names(proc_prob_mats)
+
+## Colour map for processes
+base_proc_cols <- c(
+  deep_ILS                = "black",
+  reticulation            = "red",
+  rate_var                = "blue",
+  saturation              = "darkgreen",
+  ILS_reticulation        = "orange",
+  reticulation_rate_var   = "purple",
+  reticulation_saturation = "brown",
+  tree_like               = "grey50"
+)
+missing <- setdiff(processes, names(base_proc_cols))
+if (length(missing) > 0) {
+  extra_cols <- colorRampPalette(c("grey20","grey80"))(length(missing))
+  names(extra_cols) <- missing
+  base_proc_cols <- c(base_proc_cols, extra_cols)
+}
+proc_cols <- base_proc_cols[processes]
+
+############################################################
+## 1. Per-pair max probability & uncertainty
+############################################################
+
+nt <- length(taxa_ord)
+
+max_prob_mat  <- matrix(NA_real_, nt, nt, dimnames = list(taxa_ord, taxa_ord))
+best_proc_mat <- matrix(NA_character_, nt, nt, dimnames = list(taxa_ord, taxa_ord))
+
+for (i in seq_len(nt)) {
+  for (j in seq_len(nt)) {
+    if (i == j) next
+    probs_ij <- sapply(proc_prob_mats, function(m) m[i,j])
+    if (all(is.na(probs_ij))) next
+    best_idx <- which.max(probs_ij)
+    best_proc_mat[i,j] <- processes[best_idx]
+    max_prob_mat[i,j]  <- probs_ij[best_idx]
+  }
+}
+
+uncert_mat <- 1 - max_prob_mat
+diag(uncert_mat) <- NA
+
+############################################################
+## 2. Per-taxon summaries (in sorted order)
+############################################################
+
+# mean certainty per taxon
+mean_certainty <- rep(NA_real_, nt)
+names(mean_certainty) <- taxa_ord
+for (i in seq_len(nt)) {
+  vals <- max_prob_mat[i, -i]
+  vals <- vals[is.finite(vals)]
+  if (length(vals) == 0) next
+  mean_certainty[i] <- mean(vals)
+}
+
+# process composition per taxon
+proc_counts <- array(0, dim = c(nt, length(processes)),
+                     dimnames = list(taxa_ord, processes))
+for (i in seq_len(nt)) {
+  for (j in seq_len(nt)) {
+    if (i == j) next
+    bp <- best_proc_mat[i,j]
+    if (is.na(bp)) next
+    proc_counts[i, bp] <- proc_counts[i, bp] + 1
+  }
+}
+row_totals <- rowSums(proc_counts)
+row_totals[row_totals == 0] <- 1
+proc_frac <- sweep(proc_counts, 1, row_totals, "/")
+
+############################################################
+## 3. 6-panel summary: heatmaps + barplots
+############################################################
+
+par(mfrow = c(2,3), mar = c(6,5,4,2))
+
+## Panel 1: Conflict heatmap (now based on r/delta/Q, sorted taxa)
+conf_plot <- conflict_mat
+diag(conf_plot) <- NA
+pal_conf <- colorRampPalette(brewer.pal(9, "Reds"))(100)
+n <- nrow(conf_plot)
+
+image(1:n, 1:n,
+      t(conf_plot[n:1,]),
+      col  = pal_conf,
+      axes = FALSE,
+      xlab = "", ylab = "",
+      main = "Pairwise conflict (sorted taxa)")
+axis(1, at = 1:n, labels = colnames(conf_plot), las = 2, cex.axis = 0.7)
+axis(2, at = n:1, labels = rownames(conf_plot), las = 2, cex.axis = 0.7)
+
+## Panel 2: Dominant-process heatmap
+code_mat <- matrix(NA_integer_, nt, nt, dimnames = list(taxa_ord, taxa_ord))
+for (k in seq_along(processes)) {
+  code_mat[process_label_matrix == processes[k]] <- k
+}
+diag(code_mat) <- NA
+
+image(1:n, 1:n,
+      t(code_mat[n:1,]),
+      col  = proc_cols,
+      zlim = c(1, length(processes)),
+      axes = FALSE,
+      xlab = "", ylab = "",
+      main = "Dominant process per pair")
+axis(1, at = 1:n, labels = colnames(code_mat), las = 2, cex.axis = 0.7)
+axis(2, at = n:1, labels = rownames(code_mat), las = 2, cex.axis = 0.7)
+legend("topright",
+       legend = processes,
+       col    = proc_cols,
+       pch    = 15, pt.cex = 1.1,
+       bty    = "n")
+
+## Panel 3: Uncertainty heatmap
+pal_unc <- colorRampPalette(brewer.pal(9, "Blues"))(100)
+image(1:n, 1:n,
+      t(uncert_mat[n:1,]),
+      col  = pal_unc,
+      axes = FALSE,
+      xlab = "", ylab = "",
+      main = "Uncertainty (1 - max prob)")
+axis(1, at = 1:n, labels = colnames(uncert_mat), las = 2, cex.axis = 0.7)
+axis(2, at = n:1, labels = rownames(uncert_mat), las = 2, cex.axis = 0.7)
+
+## Panel 4: Per-taxon mean certainty (sorted same as conflict)
+barplot(mean_certainty,
+        ylim = c(0,1),
+        ylab = "Mean max process prob",
+        main = "Per-taxon certainty (sorted by conflict)",
+        las  = 2,
+        cex.names = 0.7)
+abline(h = c(0.5, 0.75), lty = 2, col = "grey60")
+
+## Panel 5: Per-taxon process composition
+barplot(t(proc_frac),
+        beside = FALSE,
+        col    = proc_cols[processes],
+        border = NA,
+        ylab   = "Fraction of pairs",
+        main   = "Per-taxon process composition",
+        las    = 2,
+        cex.names = 0.7)
+legend("topright",
+       legend = processes,
+       fill   = proc_cols[processes],
+       bty    = "n")
+
+## Panel 6: Per-taxon total conflict (sorted by design)
+barplot(total_conflict,
+        ylab = "Total conflict (sum across pairs)",
+        main = "Per-taxon total conflict",
+        las  = 2,
+        cex.names = 0.7)
+
+par(mfrow = c(1,1))
+
+############################################################
+## 4. Conflict–process network (edge colour = process,
+##    width = conflict, alpha = certainty), with sorted taxa
+############################################################
+
+g <- graph_from_adjacency_matrix(conflict_mat,
+                                 mode = "undirected",
+                                 weighted = TRUE,
+                                 diag = FALSE)
+
+ew <- E(g)$weight
+ew <- ew / max(ew, na.rm = TRUE) * 8
+
+edge_cols  <- rep("grey80", length(E(g)))
+edge_alpha <- rep(0.3,     length(E(g)))
+
+ends_mat <- ends(g, E(g), names = TRUE)
+
+for (k in seq_along(E(g))) {
+  i_name <- ends_mat[k,1]
+  j_name <- ends_mat[k,2]
+  i <- match(i_name, taxa_ord)
+  j <- match(j_name, taxa_ord)
+  if (is.na(i) || is.na(j)) next
+  
+  bp <- best_proc_mat[i,j]
+  mp <- max_prob_mat[i,j]
+  if (!is.na(bp) && !is.na(mp)) {
+    edge_cols[k]  <- proc_cols[bp]
+    edge_alpha[k] <- 0.2 + 0.8 * mp   # more opaque = more certain
+  }
+}
+
+edge_cols_rgba <- mapply(
+  function(col, a) adjustcolor(col, alpha.f = a),
+  edge_cols,
+  edge_alpha,
+  USE.NAMES = FALSE
+)
+
+plot(
+  g,
+  edge.width       = ew,
+  edge.color       = edge_cols_rgba,
+  vertex.color     = "white",
+  vertex.size      = 25,
+  vertex.label.cex = 0.9,
+  main = "Conflict–process network\n(sorted taxa; colour=process, width=conflict, alpha=certainty)"
+)
+legend("topright",
+       legend = processes,
+       col    = proc_cols[processes],
+       pch    = 15, pt.cex = 1.2,
+       bty    = "n",
+       title  = "Process")

@@ -1,0 +1,659 @@
+############################################################
+## UPDATED SIMULATIONS WITH GLOBAL SCALING & CONSERVED RATES
+## Scenarios:
+##   deep_ILS
+##   reticulation
+##   rate_var
+##   saturation
+##   ILS_reticulation
+##   reticulation_rate_var
+##   reticulation_saturation
+############################################################
+
+library(ape)
+library(phangorn)
+library(grDevices)
+
+############################################################
+## Quartet stats (delta, Q, depth, etc.)
+############################################################
+quartet_stats <- function(D, normalize_for_Q = TRUE) {
+  stopifnot(all(dim(D) == c(4, 4)))
+  
+  upper_vals_raw <- D[upper.tri(D)]
+  mean_pairwise_raw <- mean(upper_vals_raw)
+  if (is.na(mean_pairwise_raw) || mean_pairwise_raw <= 0) {
+    return(rep(NA_real_, 11))
+  }
+  
+  D_norm <- D
+  if (normalize_for_Q) {
+    D_norm <- D_norm / mean_pairwise_raw
+  }
+  
+  d12 <- D_norm[1,2]; d13 <- D_norm[1,3]; d14 <- D_norm[1,4]
+  d23 <- D_norm[2,3]; d24 <- D_norm[2,4]; d34 <- D_norm[3,4]
+  
+  S1 <- d12 + d34  # (1,2 | 3,4)
+  S2 <- d13 + d24  # (1,3 | 2,4)
+  S3 <- d14 + d23  # (1,4 | 2,3)
+  
+  if (any(is.na(c(S1,S2,S3)))) {
+    return(rep(NA_real_, 11))
+  }
+  
+  sums <- sort(c(S1,S2,S3), decreasing = TRUE)
+  m1 <- sums[1]; m2 <- sums[2]; m3 <- sums[3]
+  
+  if (abs(m1 - m3) < .Machine$double.eps) {
+    delta <- 0
+  } else {
+    delta <- (m1 - m2) / (m1 - m3)
+  }
+  Q <- (m1 - m2)^2
+  
+  g <- m1 - m2
+  r <- m1 - m3
+  ratio_delta_over_Q <- if (Q == 0) NA_real_ else delta / Q
+  ratio_Q_over_delta <- if (delta == 0) NA_real_ else Q / delta
+  mean_sum_norm <- mean(c(S1,S2,S3))
+  
+  c(m1 = m1,
+    m2 = m2,
+    m3 = m3,
+    delta = delta,
+    Q = Q,
+    g = g,
+    r = r,
+    ratio_delta_over_Q = ratio_delta_over_Q,
+    ratio_Q_over_delta = ratio_Q_over_delta,
+    mean_pairwise_raw = mean_pairwise_raw,
+    mean_sum_norm = mean_sum_norm)
+}
+
+alignment_to_dist <- function(aln) {
+  as.matrix(dist.hamming(aln, ratio = TRUE))
+}
+
+############################################################
+## Global scaling of branch lengths & gene lengths
+############################################################
+
+# Helper: enforce minimum edge length to avoid exactly-zero branches
+enforce_min_edge <- function(tree, minlen = 1e-4) {
+  tree$edge.length <- pmax(tree$edge.length, minlen)
+  tree
+}
+
+# Draw base terminal lengths ~0.6–0.7, then scale by a global factor
+# scale_global ~ 10^U(-2, 0.2) ≈ 0.01–1.6 (covers conserved to moderately deep)
+draw_terminals <- function(noise) {
+  base_t <- runif(4, 0.6, 0.7)
+  names(base_t) <- c("A","B","C","D")
+  scale_global <- 10^runif(1, -2, 0.2)
+  list(terminals = base_t * scale_global,
+       scale_global = scale_global)
+}
+
+# For saturation we want consistently long branches; use a different scaling
+draw_terminals_saturation <- function(noise) {
+  base_t <- runif(4, 0.6, 0.7)
+  names(base_t) <- c("A","B","C","D")
+  # keep saturation fairly deep: 0.5–1.5 scaling
+  scale_global <- runif(1, 0.5, 1.5)
+  list(terminals = base_t * scale_global,
+       scale_global = scale_global)
+}
+
+# Gene length variation
+draw_L <- function(noise, L0) {
+  if (noise == "low") {
+    L0
+  } else if (noise == "medium") {
+    max(50, rpois(1, L0))
+  } else {
+    max(50, rpois(1, L0 * 1.5))
+  }
+}
+
+# Probability that a gene is "conserved" (low rate)
+p_conserved_by_noise <- function(noise) {
+  if (noise == "low") {
+    0.4
+  } else if (noise == "medium") {
+    0.6
+  } else {
+    0.7
+  }
+}
+
+############################################################
+## PURE SCENARIOS
+############################################################
+
+##############
+## 1. Reticulation
+##############
+make_reticulation_trees <- function(noise) {
+  info <- draw_terminals(noise)
+  t    <- info$terminals
+  sc   <- info$scale_global
+  
+  b_back_base <- if (noise == "low") runif(1, 0.3, 0.4) else runif(1, 0.25, 0.5)
+  b_back <- b_back_base * sc
+  
+  base_str <- sprintf("((A:%f,B:%f):%f,(C:%f,D:%f):%f);",
+                      t["A"], t["B"], b_back,
+                      t["C"], t["D"], b_back)
+  tree_base <- enforce_min_edge(read.tree(text = base_str))
+  
+  b1_base <- runif(1, 0.1, 0.3)
+  b2_base <- runif(1, 0.1, 0.3)
+  b1 <- b1_base * sc
+  b2 <- b2_base * sc
+  
+  ret_str <- sprintf("((A:%f,(B:%f,C:%f):%f):%f,D:%f);",
+                     t["A"], t["B"], t["C"], b2,
+                     b1, t["D"])
+  tree_ret <- enforce_min_edge(read.tree(text = ret_str))
+  
+  list(base = tree_base, ret = tree_ret)
+}
+
+simulate_reticulation <- function(n_genes = 50, L = 300, noise = "medium",
+                                  rate_conserved = 0.1) {
+  trees <- make_reticulation_trees(noise)
+  frac_ret <- if (noise == "low") {
+    runif(1, 0.3, 0.4)
+  } else if (noise == "medium") {
+    runif(1, 0.2, 0.6)
+  } else {
+    runif(1, 0.1, 0.8)
+  }
+  n_ret  <- round(n_genes * frac_ret)
+  n_base <- n_genes - n_ret
+  
+  p_cons <- p_conserved_by_noise(noise)
+  seqs <- vector("list", n_genes)
+  idx <- 1
+  
+  # genes on base tree
+  for (g in seq_len(n_base)) {
+    Lg <- draw_L(noise, L)
+    rate_g <- if (runif(1) < p_cons) rate_conserved else 1
+    seqs[[idx]] <- simSeq(trees$base,
+                          l    = Lg,
+                          type = "DNA",
+                          model = NULL,
+                          rate  = rate_g)
+    idx <- idx + 1
+  }
+  # genes on reticulation tree
+  for (g in seq_len(n_ret)) {
+    Lg <- draw_L(noise, L)
+    rate_g <- if (runif(1) < p_cons) rate_conserved else 1
+    seqs[[idx]] <- simSeq(trees$ret,
+                          l    = Lg,
+                          type = "DNA",
+                          model = NULL,
+                          rate  = rate_g)
+    idx <- idx + 1
+  }
+  do.call(cbind, seqs)
+}
+
+##############
+## 2. Deep ILS
+##############
+make_ILS_trees <- function(noise) {
+  info <- draw_terminals(noise)
+  t    <- info$terminals
+  sc   <- info$scale_global
+  
+  b_short_base <- if (noise == "low") runif(1, 0.02, 0.04) else
+    if (noise == "medium") runif(1, 0.01, 0.05) else runif(1, 0.005, 0.07)
+  b_short <- b_short_base * sc
+  
+  t1_str <- sprintf("((A:%f,B:%f):%f,(C:%f,D:%f):%f);",
+                    t["A"], t["B"], b_short,
+                    t["C"], t["D"], b_short)
+  t2_str <- sprintf("((A:%f,C:%f):%f,(B:%f,D:%f):%f);",
+                    t["A"], t["C"], b_short,
+                    t["B"], t["D"], b_short)
+  t3_str <- sprintf("((A:%f,D:%f):%f,(B:%f,C:%f):%f);",
+                    t["A"], t["D"], b_short,
+                    t["B"], t["C"], b_short)
+  
+  list(
+    enforce_min_edge(read.tree(text = t1_str)),
+    enforce_min_edge(read.tree(text = t2_str)),
+    enforce_min_edge(read.tree(text = t3_str))
+  )
+}
+
+simulate_deep_ILS <- function(n_genes = 50, L = 300, noise = "medium",
+                              probs = c(1/3,1/3,1/3),
+                              rate_conserved = 0.1) {
+  trees <- make_ILS_trees(noise)
+  choices <- sample(1:3, size = n_genes, replace = TRUE, prob = probs)
+  p_cons <- p_conserved_by_noise(noise)
+  
+  seqs <- vector("list", n_genes)
+  for (g in seq_len(n_genes)) {
+    Lg <- draw_L(noise, L)
+    rate_g <- if (runif(1) < p_cons) rate_conserved else 1
+    seqs[[g]] <- simSeq(trees[[choices[g]]],
+                        l    = Lg,
+                        type = "DNA",
+                        model = NULL,
+                        rate  = rate_g)
+  }
+  do.call(cbind, seqs)
+}
+
+##############
+## 3. Saturation (special scaling so branches really are long)
+##############
+simulate_saturation <- function(n_genes = 50, L = 300, noise = "medium",
+                                rate_conserved = 0.1) {
+  info <- draw_terminals_saturation(noise)
+  t    <- info$terminals
+  sc   <- info$scale_global
+  
+  # base internal branch length (already deep because of sc)
+  b_back_base <- if (noise == "low") runif(1, 0.3, 0.4) else runif(1, 0.25, 0.5)
+  b_back <- b_back_base * sc
+  
+  base_str <- sprintf("((A:%f,B:%f):%f,(C:%f,D:%f):%f);",
+                      t["A"], t["B"], b_back,
+                      t["C"], t["D"], b_back)
+  tree_base <- read.tree(text = base_str)
+  
+  # Now apply a big saturation factor (AFTER scaling)
+  factor <- if (noise == "low") runif(1, 1.8, 2.2) else
+    if (noise == "medium") runif(1, 2.0, 3.0) else runif(1, 2.5, 4.0)
+  tree_sat <- tree_base
+  tree_sat$edge.length <- tree_base$edge.length * factor
+  tree_sat <- enforce_min_edge(tree_sat)
+  
+  p_cons <- p_conserved_by_noise(noise)
+  seqs <- vector("list", n_genes)
+  for (g in seq_len(n_genes)) {
+    Lg <- draw_L(noise, L)
+    # we can still allow some conserved-rate genes, but most will be saturated anyway
+    rate_g <- if (runif(1) < p_cons) rate_conserved else 1
+    seqs[[g]] <- simSeq(tree_sat,
+                        l    = Lg,
+                        type = "DNA",
+                        model = NULL,
+                        rate  = rate_g)
+  }
+  do.call(cbind, seqs)
+}
+
+##############
+## 4. Rate variation (updated: variation on all branches)
+##############
+simulate_ratevar <- function(n_genes = 50, L = 300, noise = "medium",
+                             rate_conserved = 0.1) {
+  info <- draw_terminals(noise)
+  t    <- info$terminals
+  sc   <- info$scale_global
+  
+  b_back_base <- if (noise == "low") runif(1, 0.3, 0.4) else runif(1, 0.25, 0.5)
+  b_back <- b_back_base * sc
+  
+  base_str <- sprintf("((A:%f,B:%f):%f,(C:%f,D:%f):%f);",
+                      t["A"], t["B"], b_back,
+                      t["C"], t["D"], b_back)
+  tree_base <- read.tree(text = base_str)
+  tree_base <- enforce_min_edge(tree_base)
+  
+  # how strong is branch-wise heterogeneity?
+  sdlog <- if (noise == "low") 0.2 else if (noise == "medium") 0.5 else 1.0
+  
+  p_cons <- p_conserved_by_noise(noise)
+  seqs <- vector("list", n_genes)
+  
+  for (g in seq_len(n_genes)) {
+    # per-gene branch multipliers (lognormal)
+    k <- length(tree_base$edge.length)
+    mult <- rlnorm(k, meanlog = 0, sdlog = sdlog)
+    # normalise so median multiplier ~ 1 (preserve overall depth)
+    mult <- mult / median(mult)
+    
+    tree_g <- tree_base
+    tree_g$edge.length <- tree_base$edge.length * mult
+    tree_g <- enforce_min_edge(tree_g)
+    
+    Lg <- draw_L(noise, L)
+    rate_g <- if (runif(1) < p_cons) rate_conserved else 1
+    seqs[[g]] <- simSeq(tree_g,
+                        l    = Lg,
+                        type = "DNA",
+                        model = NULL,
+                        rate  = rate_g)
+  }
+  
+  do.call(cbind, seqs)
+}
+
+
+############################################################
+## MIXED SCENARIOS
+############################################################
+
+##############
+## 5. ILS + Reticulation
+##############
+simulate_ILS_reticulation <- function(n_genes = 50, L = 300, noise = "medium",
+                                      rate_conserved = 0.1) {
+  trees_ils <- make_ILS_trees(noise)
+  trees_ret <- make_reticulation_trees(noise)
+  
+  frac_ret <- if (noise == "low") runif(1, 0.2, 0.3) else
+    if (noise == "medium") runif(1, 0.3, 0.6) else runif(1, 0.4, 0.8)
+  n_ret <- round(n_genes * frac_ret)
+  n_ils <- n_genes - n_ret
+  
+  p_cons <- p_conserved_by_noise(noise)
+  seqs <- vector("list", n_genes)
+  idx <- 1
+  
+  # ILS genes (mix of 3 topologies)
+  choices <- sample(1:3, size = n_ils, replace = TRUE)
+  for (g in seq_len(n_ils)) {
+    Lg <- draw_L(noise, L)
+    rate_g <- if (runif(1) < p_cons) rate_conserved else 1
+    seqs[[idx]] <- simSeq(trees_ils[[choices[g]]],
+                          l    = Lg,
+                          type = "DNA",
+                          model = NULL,
+                          rate  = rate_g)
+    idx <- idx + 1
+  }
+  # reticulation genes
+  for (g in seq_len(n_ret)) {
+    Lg <- draw_L(noise, L)
+    rate_g <- if (runif(1) < p_cons) rate_conserved else 1
+    seqs[[idx]] <- simSeq(trees_ret$ret,
+                          l    = Lg,
+                          type = "DNA",
+                          model = NULL,
+                          rate  = rate_g)
+    idx <- idx + 1
+  }
+  do.call(cbind, seqs)
+}
+
+##############
+## 6. Reticulation + Rate variation
+##############
+simulate_reticulation_ratevar <- function(n_genes = 50, L = 300, noise = "medium",
+                                          rate_conserved = 0.1) {
+  trees_ret <- make_reticulation_trees(noise)
+  
+  tree_rrv <- trees_ret$ret
+  factor <- if (noise == "low") runif(1, 1.3, 1.8) else
+    if (noise == "medium") runif(1, 1.7, 2.7) else runif(1, 2.0, 3.5)
+  
+  tip_idx <- sample(tree_rrv$tip.label, 1)
+  tip_id  <- which(tree_rrv$tip.label == tip_idx)
+  edge_to_tip <- which(tree_rrv$edge[,2] == tip_id)
+  tree_rrv$edge.length[edge_to_tip] <- tree_rrv$edge.length[edge_to_tip] * factor
+  tree_rrv <- enforce_min_edge(tree_rrv)
+  
+  frac_rrv <- if (noise == "low") runif(1, 0.3, 0.5) else
+    if (noise == "medium") runif(1, 0.4, 0.7) else runif(1, 0.5, 0.8)
+  n_rrv <- round(n_genes * frac_rrv)
+  n_ret <- n_genes - n_rrv
+  
+  p_cons <- p_conserved_by_noise(noise)
+  seqs <- vector("list", n_genes)
+  idx <- 1
+  # pure reticulation genes
+  for (g in seq_len(n_ret)) {
+    Lg <- draw_L(noise, L)
+    rate_g <- if (runif(1) < p_cons) rate_conserved else 1
+    seqs[[idx]] <- simSeq(trees_ret$ret,
+                          l    = Lg,
+                          type = "DNA",
+                          model = NULL,
+                          rate  = rate_g)
+    idx <- idx + 1
+  }
+  # reticulation + ratevar genes
+  for (g in seq_len(n_rrv)) {
+    Lg <- draw_L(noise, L)
+    rate_g <- if (runif(1) < p_cons) rate_conserved else 1
+    seqs[[idx]] <- simSeq(tree_rrv,
+                          l    = Lg,
+                          type = "DNA",
+                          model = NULL,
+                          rate  = rate_g)
+    idx <- idx + 1
+  }
+  do.call(cbind, seqs)
+}
+
+##############
+## 7. Reticulation + Saturation
+##############
+simulate_reticulation_saturation <- function(n_genes = 50, L = 300, noise = "medium",
+                                             rate_conserved = 0.1) {
+  trees_ret <- make_reticulation_trees(noise)
+  tree_ret  <- trees_ret$ret
+  
+  # apply strong saturation on top of reticulation tree
+  factor <- if (noise == "low") runif(1, 1.8, 2.2) else
+    if (noise == "medium") runif(1, 2.0, 3.0) else runif(1, 2.5, 4.0)
+  tree_rsat <- tree_ret
+  tree_rsat$edge.length <- tree_ret$edge.length * factor
+  tree_rsat <- enforce_min_edge(tree_rsat)
+  
+  frac_rsat <- if (noise == "low") runif(1, 0.3, 0.5) else
+    if (noise == "medium") runif(1, 0.4, 0.7) else runif(1, 0.5, 0.8)
+  n_rsat <- round(n_genes * frac_rsat)
+  n_ret  <- n_genes - n_rsat
+  
+  p_cons <- p_conserved_by_noise(noise)
+  seqs <- vector("list", n_genes)
+  idx <- 1
+  
+  for (g in seq_len(n_ret)) {
+    Lg <- draw_L(noise, L)
+    rate_g <- if (runif(1) < p_cons) rate_conserved else 1
+    seqs[[idx]] <- simSeq(tree_ret,
+                          l    = Lg,
+                          type = "DNA",
+                          model = NULL,
+                          rate  = rate_g)
+    idx <- idx + 1
+  }
+  for (g in seq_len(n_rsat)) {
+    Lg <- draw_L(noise, L)
+    rate_g <- if (runif(1) < p_cons) rate_conserved else 1
+    seqs[[idx]] <- simSeq(tree_rsat,
+                          l    = Lg,
+                          type = "DNA",
+                          model = NULL,
+                          rate  = rate_g)
+    idx <- idx + 1
+  }
+  do.call(cbind, seqs)
+}
+
+############################################################
+## Wrapper: simulate scenario & summarise stats
+############################################################
+simulate_scenario_stats <- function(sim_fun,
+                                    noise = "medium",
+                                    n_reps = 100,
+                                    n_genes = 50,
+                                    L = 300,
+                                    scenario_name = "unknown",
+                                    rate_conserved = 0.1) {
+  out <- vector("list", n_reps)
+  for (r in seq_len(n_reps)) {
+    aln <- sim_fun(n_genes = n_genes, L = L,
+                   noise = noise,
+                   rate_conserved = rate_conserved)
+    D   <- alignment_to_dist(aln)
+    D   <- D[c("A","B","C","D"), c("A","B","C","D")]
+    stats_vec <- quartet_stats(D, normalize_for_Q = TRUE)
+    out[[r]] <- data.frame(
+      scenario = scenario_name,
+      noise    = noise,
+      rep      = r,
+      t(stats_vec),
+      row.names = NULL,
+      check.names = FALSE
+    )
+  }
+  do.call(rbind, out)
+}
+
+############################################################
+## Run simulations for all scenarios and noise levels
+############################################################
+set.seed(1234)
+
+noise_levels <- c("low","medium","high")
+results_list <- list()
+
+for (nz in noise_levels) {
+  results_list[[paste0("deep_ILS_", nz)]] <-
+    simulate_scenario_stats(sim_fun = simulate_deep_ILS,
+                            noise = nz,
+                            scenario_name = "deep_ILS")
+  results_list[[paste0("reticulation_", nz)]] <-
+    simulate_scenario_stats(sim_fun = simulate_reticulation,
+                            noise = nz,
+                            scenario_name = "reticulation")
+  results_list[[paste0("rate_var_", nz)]] <-
+    simulate_scenario_stats(sim_fun = simulate_ratevar,
+                            noise = nz,
+                            scenario_name = "rate_var")
+  results_list[[paste0("saturation_", nz)]] <-
+    simulate_scenario_stats(sim_fun = simulate_saturation,
+                            noise = nz,
+                            scenario_name = "saturation")
+  results_list[[paste0("ILS_reticulation_", nz)]] <-
+    simulate_scenario_stats(sim_fun = simulate_ILS_reticulation,
+                            noise = nz,
+                            scenario_name = "ILS_reticulation")
+  results_list[[paste0("reticulation_rate_var_", nz)]] <-
+    simulate_scenario_stats(sim_fun = simulate_reticulation_ratevar,
+                            noise = nz,
+                            scenario_name = "reticulation_rate_var")
+  results_list[[paste0("reticulation_saturation_", nz)]] <-
+    simulate_scenario_stats(sim_fun = simulate_reticulation_saturation,
+                            noise = nz,
+                            scenario_name = "reticulation_saturation")
+}
+
+res_all <- do.call(rbind, results_list)
+res_all$scenario <- factor(res_all$scenario)
+res_all$noise    <- factor(res_all$noise, levels = c("low","medium","high"))
+
+# add log features for quick inspection
+eps <- 1e-8
+res_all$log10_Q            <- log10(res_all$Q + eps)
+res_all$log10_delta_over_Q <- log10(res_all$delta / (res_all$Q + eps))
+
+# sanity check: do simulated mean_pairwise_raw overlap empirical scale?
+summary(res_all$mean_pairwise_raw)
+
+
+
+############################################################
+## Diagnostic scatterplots for simulated scenarios
+############################################################
+
+# Define a simple "tree-like" filter for diagnostics
+is_tree_like <- with(res_all, Q < 1e-6 & delta < 0.05)
+
+cat("Proportion of tree-like quartets in simulations:",
+    mean(is_tree_like, na.rm = TRUE), "\n")
+
+# Use only non-tree-like points for plotting / RF training:
+res_all <- subset(res_all, !is_tree_like)
+
+
+# basic aesthetics
+scenario_cols <- c(
+  deep_ILS                 = "black",
+  reticulation             = "red",
+  rate_var                 = "blue",
+  saturation               = "darkgreen",
+  ILS_reticulation         = "orange",
+  reticulation_rate_var    = "purple",
+  reticulation_saturation  = "brown"
+)
+# in case factor levels exceed what we've defined:
+missing_scen <- setdiff(levels(res_all$scenario), names(scenario_cols))
+if (length(missing_scen) > 0) {
+  extra_cols <- rainbow(length(missing_scen))
+  names(extra_cols) <- missing_scen
+  scenario_cols <- c(scenario_cols, extra_cols)
+}
+
+col_vec <- scenario_cols[as.character(res_all$scenario)]
+
+pch_map <- c(low = 16, medium = 17, high = 15)
+pch_vec <- pch_map[as.character(res_all$noise)]
+
+pdf("1_Simulations_scenarios.pdf", height = 7, width = 10, useDingbats = F)
+
+par(mfrow = c(2,3))
+
+## (1) delta vs log10(Q)
+plot(res_all$log10_Q, res_all$delta,
+     col = col_vec, pch = pch_vec,
+     xlab = "log10 Q (normalized)",
+     ylab = "delta (normalized)",
+     main = "delta vs log10 Q")
+legend("topleft", legend = c(names(scenario_cols), "low", "medium", "high"),
+       col = c(scenario_cols, "grey", "grey", "grey"), 
+       pch = c(rep(20, length(names(scenario_cols))), 16, 17, 15),
+		cex = 0.7)
+
+## (2) log10(Q) vs depth
+plot(res_all$mean_pairwise_raw, res_all$log10_Q,
+     col = col_vec, pch = pch_vec,
+     xlab = "mean raw pairwise distance",
+     ylab = "log10 Q (normalized)",
+     main = "log10 Q vs depth")
+
+## (3) delta vs depth
+plot(res_all$mean_pairwise_raw, res_all$delta,
+     col = col_vec, pch = pch_vec,
+     xlab = "mean raw pairwise distance",
+     ylab = "delta (normalized)",
+     main = "delta vs depth")
+
+## (4) log10(delta/Q) vs depth
+plot(res_all$mean_pairwise_raw, res_all$log10_delta_over_Q,
+     col = col_vec, pch = pch_vec,
+     xlab = "mean raw pairwise distance",
+     ylab = "log10(delta / Q)",
+     main = "log10(delta/Q) vs depth")
+
+## (5) log10(delta/Q) vs delta
+plot(res_all$delta, res_all$log10_delta_over_Q,
+     col = col_vec, pch = pch_vec,
+     xlab = "delta (normalized)",
+     ylab = "log10(delta / Q)",
+     main = "log10(delta/Q) vs delta")
+
+## (6) g vs r (gap vs range)
+plot(res_all$r, res_all$g,
+     col = col_vec, pch = pch_vec,
+     xlab = "r = (m1 - m3)",
+     ylab = "g = (m1 - m2)",
+     main = "gap vs range (g vs r)")
+
+par(mfrow = c(1,1))
+
+
+dev.off()
