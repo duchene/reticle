@@ -1,16 +1,21 @@
-#' Classify quartets for a distance matrix using a trained random forest
+#' Classify quartets for a distance matrix using a trained classifier
 #'
 #' Samples quartets of taxa from a distance matrix (using a pair-covering
 #' design), computes quartet geometry statistics, and classifies each
 #' quartet into one of the evolutionary process categories using the
-#' supplied random forest model. Quartets with near-perfect tree-like
+#' supplied classification model. Quartets with near-perfect tree-like
 #' geometry are assigned the \code{"tree_like"} label directly.
 #'
 #' @param D A symmetric distance matrix with row and column names (taxon
 #'   labels). Must have at least 4 taxa.
-#' @param rf_model A trained \code{randomForest} object (as returned by
-#'   \code{\link[randomForest]{randomForest}}).
+#' @param class_model A trained classification model that supports
+#'   \code{predict(object, newdata, type = "prob")} (e.g. randomForest,
+#'   or an xgboost wrapper with the same interface).
 #' @param window_id An identifier for the genomic window (default 1).
+#' @param n_sites Total number of alignment sites (columns). Used to
+#'   compute the \code{log10_total_sites} feature expected by models
+#'   trained with alignment-length variation. If \code{NULL}, the feature
+#'   is omitted (backward-compatible with older models).
 #' @param Q_tree Threshold on Q below which a quartet is considered
 #'   tree-like (default 1e-4).
 #' @param g_tree Threshold on g (gap) below which a quartet is considered
@@ -23,7 +28,8 @@
 #'   and per-scenario probabilities.
 #'
 #' @export
-classify_quartets <- function(D, rf_model, window_id = 1,
+classify_quartets <- function(D, class_model, n_sites = NULL,
+                              window_id = 1,
                               Q_tree = 1e-4, g_tree = 0.01,
                               r_tree = 0.02) {
   if (is.null(rownames(D)) || is.null(colnames(D))) {
@@ -41,20 +47,24 @@ classify_quartets <- function(D, rf_model, window_id = 1,
   results_list <- vector("list", nrow(quartet_mat))
   k <- 0
 
+  # compute log10_total_sites if n_sites provided
+  log10_total_sites <- if (!is.null(n_sites)) log10(n_sites) else NULL
+
   # discover RF class labels
-  rf_classes <- colnames(predict(
-    rf_model,
-    newdata = data.frame(
-      log10_delta_over_Q = 0,
-      mean_pairwise_raw  = 0.6,
-      delta              = 0.1,
-      log10_Q            = -4,
-      g                  = 0.01,
-      r                  = 0.05,
-      mean_sum_norm      = 2
-    ),
-    type = "prob"
-  ))
+  dummy_feat <- data.frame(
+    log10_delta_over_Q = 0,
+    mean_pairwise_raw  = 0.6,
+    delta              = 0.1,
+    log10_Q            = -4,
+    g                  = 0.01,
+    r                  = 0.05,
+    mean_sum_norm      = 2
+  )
+  if (!is.null(log10_total_sites)) {
+    dummy_feat$log10_total_sites <- log10_total_sites
+  }
+  rf_classes <- colnames(predict(class_model, newdata = dummy_feat,
+                                  type = "prob"))
 
   for (i in seq_len(nrow(quartet_mat))) {
     q <- quartet_mat[i, ]
@@ -82,8 +92,7 @@ classify_quartets <- function(D, rf_model, window_id = 1,
       prob_other <- as.list(rep(0, length(rf_classes)))
       names(prob_other) <- paste0("prob_", rf_classes)
 
-      k <- k + 1
-      results_list[[k]] <- data.frame(
+      row_data <- data.frame(
         window   = window_id,
         quartet  = i,
         taxon1 = q[1], taxon2 = q[2], taxon3 = q[3], taxon4 = q[4],
@@ -97,6 +106,12 @@ classify_quartets <- function(D, rf_model, window_id = 1,
         prob_other,
         stringsAsFactors = FALSE
       )
+      if (!is.null(log10_total_sites)) {
+        row_data$log10_total_sites <- log10_total_sites
+      }
+
+      k <- k + 1
+      results_list[[k]] <- row_data
       next
     }
 
@@ -114,16 +129,18 @@ classify_quartets <- function(D, rf_model, window_id = 1,
       r                  = r_val,
       mean_sum_norm      = mean_sum_norm
     )
+    if (!is.null(log10_total_sites)) {
+      feat$log10_total_sites <- log10_total_sites
+    }
 
-    prob  <- predict(rf_model, newdata = feat, type = "prob")
+    prob  <- predict(class_model, newdata = feat, type = "prob")
     scen  <- colnames(prob)
     class <- scen[which.max(prob[1, ])]
 
     prob_cols <- as.list(as.numeric(prob[1, ]))
     names(prob_cols) <- paste0("prob_", scen)
 
-    k <- k + 1
-    results_list[[k]] <- data.frame(
+    row_data <- data.frame(
       window   = window_id,
       quartet  = i,
       taxon1 = q[1], taxon2 = q[2], taxon3 = q[3], taxon4 = q[4],
@@ -137,6 +154,12 @@ classify_quartets <- function(D, rf_model, window_id = 1,
       prob_cols,
       stringsAsFactors = FALSE
     )
+    if (!is.null(log10_total_sites)) {
+      row_data$log10_total_sites <- log10_total_sites
+    }
+
+    k <- k + 1
+    results_list[[k]] <- row_data
   }
 
   if (k == 0) {

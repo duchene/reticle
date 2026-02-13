@@ -46,9 +46,9 @@ draw_L <- function(noise, L0) {
   if (noise == "low") {
     L0
   } else if (noise == "medium") {
-    max(50, rpois(1, L0))
+    max(10, rpois(1, L0))
   } else {
-    max(50, rpois(1, L0 * 1.5))
+    max(10, rpois(1, L0 * 1.5))
   }
 }
 
@@ -380,12 +380,15 @@ simulate_scenario_stats <- function(sim_fun, noise = "medium",
   for (r in seq_len(n_reps)) {
     aln <- sim_fun(n_genes = n_genes, L = L, noise = noise,
                    rate_conserved = rate_conserved)
+    n_sites <- sum(attr(aln, "weight"))
     D   <- alignment_to_dist(aln)
     D   <- D[c("A", "B", "C", "D"), c("A", "B", "C", "D")]
     stats_vec <- quartet_stats(D, normalize_for_Q = TRUE)
     out[[r]] <- data.frame(
       scenario = scenario_name,
       noise    = noise,
+      n_sites  = n_sites,
+      log10_total_sites = log10(n_sites),
       rep      = r,
       t(stats_vec),
       row.names = NULL,

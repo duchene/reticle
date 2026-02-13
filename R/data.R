@@ -21,6 +21,6 @@
 #' @return A \code{randomForest} object.
 #' @export
 load_rf_model <- function() {
-  readRDS(system.file("rf_quartet_process_model_7scen.rds",
+  readRDS(system.file("extdata", "rf_quartet_process_model_7scen.rds",
                        package = "reticle"))
 }

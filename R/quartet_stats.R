@@ -22,7 +22,11 @@ quartet_stats <- function(D, normalize_for_Q = TRUE) {
   upper_vals_raw <- D[upper.tri(D)]
   mean_pairwise_raw <- mean(upper_vals_raw)
   if (is.na(mean_pairwise_raw) || mean_pairwise_raw <= 0) {
-    return(rep(NA_real_, 11))
+    return(c(m1 = NA_real_, m2 = NA_real_, m3 = NA_real_,
+             delta = NA_real_, Q = NA_real_,
+             g = NA_real_, r = NA_real_,
+             ratio_delta_over_Q = NA_real_, ratio_Q_over_delta = NA_real_,
+             mean_pairwise_raw = NA_real_, mean_sum_norm = NA_real_))
   }
 
   D_norm <- D
@@ -38,7 +42,11 @@ quartet_stats <- function(D, normalize_for_Q = TRUE) {
   S3 <- d14 + d23  # (1,4 | 2,3)
 
   if (any(is.na(c(S1, S2, S3)))) {
-    return(rep(NA_real_, 11))
+    return(c(m1 = NA_real_, m2 = NA_real_, m3 = NA_real_,
+             delta = NA_real_, Q = NA_real_,
+             g = NA_real_, r = NA_real_,
+             ratio_delta_over_Q = NA_real_, ratio_Q_over_delta = NA_real_,
+             mean_pairwise_raw = NA_real_, mean_sum_norm = NA_real_))
   }
 
   sums <- sort(c(S1, S2, S3), decreasing = TRUE)
