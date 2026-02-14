@@ -1,6 +1,7 @@
 export(quartet_stats)
 export(classify_quartets)
 export(build_pairwise_matrices)
+export(bootstrap_pairwise)
 export(plot_reticle)
 
 export(simulate_reticulation)
@@ -18,7 +19,7 @@ importFrom(ape, read.tree, read.FASTA, as.DNAbin, nj, dist.dna)
 importFrom(phangorn, simSeq, dist.hamming, dist.logDet, dist.ml,
            as.phyDat, phyDat, modelTest, pml, optim.pml, pml.control)
 importFrom(randomForest, randomForest)
-importFrom(stats, runif, rpois, rlnorm, median)
+importFrom(stats, runif, rpois, rlnorm, median, quantile, sd, predict)
 importFrom(utils, combn)
 importFrom(grDevices, colorRampPalette, adjustcolor, rainbow)
 importFrom(graphics, par, plot, image, axis, legend, barplot, abline)

@@ -30,6 +30,10 @@
 #' @param tree Optional reference tree (class \code{phylo}) for
 #'   tree-guided quartet selection (not yet implemented; reserved for
 #'   future use).
+#' @param n_boot Number of bootstrap replicates for uncertainty
+#'   estimation (default \code{NULL} = no bootstrap). When provided,
+#'   the result includes a \code{$bootstrap} element with SD and CI
+#'   matrices from \code{\link{bootstrap_pairwise}}.
 #' @param quiet Logical; if \code{TRUE}, suppress progress messages.
 #'
 #' @return A list with components:
@@ -65,6 +69,7 @@ reticle <- function(x,
                     distance_method = c("logDet", "model_test", "hamming"),
                     conflict_stat = c("Q", "r", "delta"),
                     tree = NULL,
+                    n_boot = NULL,
                     quiet = FALSE) {
 
   distance_method <- match.arg(distance_method)
@@ -102,8 +107,15 @@ reticle <- function(x,
   # --- alignment length for the classifier ---
   n_sites <- sum(attr(pd, "weight"))
 
+  # --- compute Hamming distance for ratio feature ---
+  D_hamming <- tryCatch(
+    as.matrix(phangorn::dist.hamming(pd, ratio = TRUE)),
+    error = function(e) NULL
+  )
+
   # --- classify quartets ---
-  qdf <- classify_quartets(D, class_model, n_sites = n_sites, window_id = 1)
+  qdf <- classify_quartets(D, class_model, n_sites = n_sites,
+                            D_hamming = D_hamming, window_id = 1)
 
   if (is.null(qdf)) {
     warning("No usable quartets were found.")
@@ -120,9 +132,17 @@ reticle <- function(x,
   # --- build pairwise matrices ---
   mats <- build_pairwise_matrices(qdf, conflict_stat = conflict_stat)
 
+  # --- bootstrap uncertainty ---
+  boot_result <- NULL
+  if (!is.null(n_boot) && n_boot > 0) {
+    if (!quiet) message("Running ", n_boot, " bootstrap replicates...")
+    boot_result <- bootstrap_pairwise(qdf, conflict_stat, n_boot)
+    if (!quiet) message("Bootstrap done.")
+  }
+
   if (!quiet) message("Done. Classified ", nrow(qdf), " quartets.")
 
-  list(
+  result <- list(
     quartets        = qdf,
     pairwise        = mats,
     distance_matrix = D,
@@ -130,6 +150,12 @@ reticle <- function(x,
     distance_method = distance_method,
     model_selected  = model_selected
   )
+
+  if (!is.null(boot_result)) {
+    result$bootstrap <- boot_result
+  }
+
+  result
 }
 
 

@@ -381,14 +381,31 @@ simulate_scenario_stats <- function(sim_fun, noise = "medium",
     aln <- sim_fun(n_genes = n_genes, L = L, noise = noise,
                    rate_conserved = rate_conserved)
     n_sites <- sum(attr(aln, "weight"))
-    D   <- alignment_to_dist(aln)
-    D   <- D[c("A", "B", "C", "D"), c("A", "B", "C", "D")]
-    stats_vec <- quartet_stats(D, normalize_for_Q = TRUE)
+    D_ham <- alignment_to_dist(aln)
+    D_ham <- D_ham[c("A", "B", "C", "D"), c("A", "B", "C", "D")]
+
+    D_log <- tryCatch(
+      as.matrix(phangorn::dist.logDet(aln))[c("A", "B", "C", "D"),
+                                             c("A", "B", "C", "D")],
+      error = function(e) NULL
+    )
+
+    ham_mean <- mean(D_ham[upper.tri(D_ham)])
+    log_mean <- if (!is.null(D_log)) mean(D_log[upper.tri(D_log)]) else NA
+    hamming_logdet_ratio <- if (!is.na(log_mean) && is.finite(log_mean) &&
+                                log_mean > 0) {
+      ham_mean / log_mean
+    } else {
+      NA
+    }
+
+    stats_vec <- quartet_stats(D_ham, normalize_for_Q = TRUE)
     out[[r]] <- data.frame(
       scenario = scenario_name,
       noise    = noise,
       n_sites  = n_sites,
       log10_total_sites = log10(n_sites),
+      hamming_logdet_ratio = hamming_logdet_ratio,
       rep      = r,
       t(stats_vec),
       row.names = NULL,

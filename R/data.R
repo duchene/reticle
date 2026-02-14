@@ -16,11 +16,18 @@
 #' Load the pre-trained random forest model
 #'
 #' Convenience function to load the bundled random forest classifier
-#' from the installed package.
+#' from the installed package. Loads the two-tier model if available,
+#' otherwise falls back to the single 7-class model.
 #'
-#' @return A \code{randomForest} object.
+#' @return A \code{randomForest} object or a list with \code{$tier1},
+#'   \code{$tier2a}, and \code{$tier2b} randomForest objects.
 #' @export
 load_rf_model <- function() {
+  twotier_path <- system.file("extdata", "rf_quartet_model_twotier.rds",
+                               package = "reticle")
+  if (nzchar(twotier_path) && file.exists(twotier_path)) {
+    return(readRDS(twotier_path))
+  }
   readRDS(system.file("extdata", "rf_quartet_process_model_7scen.rds",
                        package = "reticle"))
 }

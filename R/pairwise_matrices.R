@@ -116,3 +116,100 @@ build_pairwise_matrices <- function(quartet_df,
     total_conflict        = total_conflict
   )
 }
+
+
+#' Bootstrap uncertainty for pairwise matrices
+#'
+#' Resamples quartets (rows of \code{quartet_df}) with replacement
+#' \code{n_boot} times, rebuilds pairwise matrices for each replicate,
+#' and computes the standard deviation and 2.5\%/97.5\% quantiles
+#' across replicates for each taxon pair.
+#'
+#' @param quartet_df A \code{data.frame} as returned by
+#'   \code{\link{classify_quartets}}.
+#' @param conflict_stat Which statistic to use as the conflict measure;
+#'   one of \code{"Q"}, \code{"r"}, or \code{"delta"} (default \code{"Q"}).
+#' @param n_boot Number of bootstrap replicates (default 100).
+#' @param seed Optional random seed for reproducibility.
+#'
+#' @return A list with components:
+#'   \describe{
+#'     \item{mean}{The pairwise matrices from the original data (same as
+#'       \code{build_pairwise_matrices()} output).}
+#'     \item{sd_conflict}{Taxon-by-taxon matrix of SD of conflict values
+#'       across bootstrap replicates.}
+#'     \item{sd_process_probs}{Named list of taxon-by-taxon SD matrices,
+#'       one per process.}
+#'     \item{ci_lower}{2.5\% quantile matrix for conflict values.}
+#'     \item{ci_upper}{97.5\% quantile matrix for conflict values.}
+#'   }
+#'
+#' @export
+bootstrap_pairwise <- function(quartet_df,
+                               conflict_stat = c("Q", "r", "delta"),
+                               n_boot = 100, seed = NULL) {
+  conflict_stat <- match.arg(conflict_stat)
+
+  if (!is.null(seed)) set.seed(seed)
+
+  # Original (non-bootstrapped) result
+  orig <- build_pairwise_matrices(quartet_df, conflict_stat)
+  taxa <- rownames(orig$conflict_matrix)
+  nt   <- length(taxa)
+
+  prob_cols_idx  <- grep("^prob_", names(quartet_df))
+  prob_col_names <- names(quartet_df)[prob_cols_idx]
+  processes      <- sub("^prob_", "", prob_col_names)
+
+  # Storage arrays for bootstrap replicates
+  boot_conflict <- array(NA_real_, dim = c(nt, nt, n_boot))
+  boot_procs    <- lapply(processes, function(p) {
+    array(NA_real_, dim = c(nt, nt, n_boot))
+  })
+  names(boot_procs) <- processes
+
+  nr <- nrow(quartet_df)
+
+  for (b in seq_len(n_boot)) {
+    idx    <- sample(nr, replace = TRUE)
+    mats_b <- build_pairwise_matrices(quartet_df[idx, ], conflict_stat)
+
+    # Align to original taxa ordering
+    shared <- intersect(taxa, rownames(mats_b$conflict_matrix))
+    boot_conflict[match(shared, taxa), match(shared, taxa), b] <-
+      mats_b$conflict_matrix[shared, shared]
+
+    for (p in processes) {
+      if (p %in% names(mats_b$process_prob_matrices)) {
+        boot_procs[[p]][match(shared, taxa), match(shared, taxa), b] <-
+          mats_b$process_prob_matrices[[p]][shared, shared]
+      }
+    }
+  }
+
+  # Compute SD and quantiles across bootstrap replicates
+  sd_conflict <- apply(boot_conflict, c(1, 2), sd, na.rm = TRUE)
+  dimnames(sd_conflict) <- list(taxa, taxa)
+
+  ci_lower <- apply(boot_conflict, c(1, 2), quantile,
+                    probs = 0.025, na.rm = TRUE)
+  ci_upper <- apply(boot_conflict, c(1, 2), quantile,
+                    probs = 0.975, na.rm = TRUE)
+  dimnames(ci_lower) <- list(taxa, taxa)
+  dimnames(ci_upper) <- list(taxa, taxa)
+
+  sd_process_probs <- lapply(processes, function(p) {
+    m <- apply(boot_procs[[p]], c(1, 2), sd, na.rm = TRUE)
+    dimnames(m) <- list(taxa, taxa)
+    m
+  })
+  names(sd_process_probs) <- processes
+
+  list(
+    mean             = orig,
+    sd_conflict      = sd_conflict,
+    sd_process_probs = sd_process_probs,
+    ci_lower         = ci_lower,
+    ci_upper         = ci_upper
+  )
+}

@@ -8,11 +8,14 @@
 #' @param mats A list as returned by \code{\link{build_pairwise_matrices}}.
 #' @param sort_by_conflict Logical; if \code{TRUE} (default), taxa are
 #'   sorted by descending total conflict.
+#' @param bootstrap_sd Optional matrix of bootstrap SD values (from
+#'   \code{\link{bootstrap_pairwise}}). If provided, replaces panel 3
+#'   (uncertainty) with a bootstrap SD heatmap.
 #'
 #' @return Invisible \code{NULL}; called for its side effect (plotting).
 #'
 #' @export
-plot_reticle <- function(mats, sort_by_conflict = TRUE) {
+plot_reticle <- function(mats, sort_by_conflict = TRUE, bootstrap_sd = NULL) {
   conflict_mat         <- mats$conflict_matrix
   proc_prob_mats       <- mats$process_prob_matrices
   process_label_matrix <- mats$process_label_matrix
@@ -117,14 +120,23 @@ plot_reticle <- function(mats, sort_by_conflict = TRUE) {
   legend("topright", legend = processes, col = proc_cols,
          pch = 15, pt.cex = 1.1, bty = "n")
 
-  # 3. Uncertainty heatmap
+  # 3. Uncertainty heatmap (bootstrap SD if available, else 1 - max prob)
   pal_unc <- colorRampPalette(
     RColorBrewer::brewer.pal(9, "Blues")
   )(100)
-  image(1:n, 1:n, t(uncert_mat[n:1, ]), col = pal_unc, axes = FALSE,
-        xlab = "", ylab = "", main = "Uncertainty (1 - max prob)")
-  axis(1, at = 1:n, labels = colnames(uncert_mat), las = 2, cex.axis = 0.7)
-  axis(2, at = n:1, labels = rownames(uncert_mat), las = 2, cex.axis = 0.7)
+  if (!is.null(bootstrap_sd)) {
+    bs_mat <- bootstrap_sd[taxa, taxa]
+    diag(bs_mat) <- NA
+    image(1:n, 1:n, t(bs_mat[n:1, ]), col = pal_unc, axes = FALSE,
+          xlab = "", ylab = "", main = "Bootstrap SD (conflict)")
+    axis(1, at = 1:n, labels = colnames(bs_mat), las = 2, cex.axis = 0.7)
+    axis(2, at = n:1, labels = rownames(bs_mat), las = 2, cex.axis = 0.7)
+  } else {
+    image(1:n, 1:n, t(uncert_mat[n:1, ]), col = pal_unc, axes = FALSE,
+          xlab = "", ylab = "", main = "Uncertainty (1 - max prob)")
+    axis(1, at = 1:n, labels = colnames(uncert_mat), las = 2, cex.axis = 0.7)
+    axis(2, at = n:1, labels = rownames(uncert_mat), las = 2, cex.axis = 0.7)
+  }
 
   # 4. Per-taxon mean certainty
   barplot(mean_certainty, ylim = c(0, 1), ylab = "Mean max process prob",
