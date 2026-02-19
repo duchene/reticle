@@ -7,9 +7,10 @@
 #'
 #' The model uses the following features: \code{log10_delta_over_Q},
 #' \code{mean_pairwise_raw}, \code{delta}, \code{log10_Q}, \code{g},
-#' \code{r}, and \code{mean_sum_norm}.
+#' \code{r}, \code{log10_total_sites}, and \code{hamming_logdet_ratio}.
 #'
-#' @format A \code{randomForest} object with 600 trees.
+#' @format A \code{randomForest} object with 600 trees, or a two-tier
+#'   list with \code{$tier1}, \code{$tier2a}, \code{$tier2b}.
 #' @source Trained from simulations in \code{inst/scripts/}.
 "rf_model"
 

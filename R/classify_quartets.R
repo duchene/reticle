@@ -66,8 +66,7 @@ classify_quartets <- function(D, class_model, n_sites = NULL,
     delta              = 0.1,
     log10_Q            = -4,
     g                  = 0.01,
-    r                  = 0.05,
-    mean_sum_norm      = 2
+    r                  = 0.05
   )
   if (!is.null(log10_total_sites)) {
     dummy_feat$log10_total_sites <- log10_total_sites
@@ -89,10 +88,8 @@ classify_quartets <- function(D, class_model, n_sites = NULL,
     mean_pairwise_raw <- as.numeric(stats_vec["mean_pairwise_raw"])
     g_val             <- as.numeric(stats_vec["g"])
     r_val             <- as.numeric(stats_vec["r"])
-    mean_sum_norm     <- as.numeric(stats_vec["mean_sum_norm"])
-
     if (!all(is.finite(c(delta_val, Q_val, mean_pairwise_raw,
-                         g_val, r_val, mean_sum_norm)))) next
+                         g_val, r_val)))) next
     if (Q_val < 0) next
 
     # compute hamming/logdet ratio for this quartet if applicable
@@ -122,7 +119,7 @@ classify_quartets <- function(D, class_model, n_sites = NULL,
         mean_pairwise_raw  = mean_pairwise_raw,
         log10_Q            = log10_Q,
         log10_delta_over_Q = log10_delta_over_Q,
-        g = g_val, r = r_val, mean_sum_norm = mean_sum_norm,
+        g = g_val, r = r_val,
         predicted_scenario = "tree_like",
         prob_tree_like     = 1,
         prob_other,
@@ -133,6 +130,11 @@ classify_quartets <- function(D, class_model, n_sites = NULL,
       }
       if (use_ratio) {
         row_data$hamming_logdet_ratio <- ratio_val
+      }
+      # add tier1 columns for consistency with classified rows
+      if (is.list(class_model) && !is.null(class_model$tier1)) {
+        row_data$tier1_prediction <- "non_reticulate"
+        row_data$tier1_prob_reticulate <- 0
       }
 
       k <- k + 1
@@ -151,8 +153,7 @@ classify_quartets <- function(D, class_model, n_sites = NULL,
       delta              = delta_val,
       log10_Q            = log10_Q,
       g                  = g_val,
-      r                  = r_val,
-      mean_sum_norm      = mean_sum_norm
+      r                  = r_val
     )
     if (!is.null(log10_total_sites)) {
       feat$log10_total_sites <- log10_total_sites
@@ -176,7 +177,7 @@ classify_quartets <- function(D, class_model, n_sites = NULL,
       mean_pairwise_raw  = mean_pairwise_raw,
       log10_Q            = log10_Q,
       log10_delta_over_Q = log10_delta_over_Q,
-      g = g_val, r = r_val, mean_sum_norm = mean_sum_norm,
+      g = g_val, r = r_val,
       predicted_scenario = class,
       prob_tree_like     = 0,
       prob_cols,
@@ -236,7 +237,7 @@ predict_model <- function(model, feat) {
       p2 <- predict(model$tier2b, newdata = feat, type = "prob")
     }
 
-    # Get all class names from model objects (no redundant prediction)
+    # Get all class names from model objects
     all_classes <- unique(c(levels(model$tier2a$y), levels(model$tier2b$y)))
     combined <- matrix(0, nrow = 1, ncol = length(all_classes))
     colnames(combined) <- all_classes

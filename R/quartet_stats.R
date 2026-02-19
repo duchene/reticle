@@ -8,11 +8,11 @@
 #' @param normalize_for_Q Logical; if \code{TRUE} (default), distances are
 #'   divided by the mean pairwise distance before computing delta and Q.
 #'
-#' @return A named numeric vector of length 11: \code{m1}, \code{m2},
+#' @return A named numeric vector of length 10: \code{m1}, \code{m2},
 #'   \code{m3} (sorted quartet path-length sums), \code{delta}, \code{Q},
 #'   \code{g} (gap = m1 - m2), \code{r} (range = m1 - m3),
 #'   \code{ratio_delta_over_Q}, \code{ratio_Q_over_delta},
-#'   \code{mean_pairwise_raw}, and \code{mean_sum_norm}.
+#'   and \code{mean_pairwise_raw}.
 #'   Returns all \code{NA} if the matrix is degenerate.
 #'
 #' @export
@@ -26,7 +26,7 @@ quartet_stats <- function(D, normalize_for_Q = TRUE) {
              delta = NA_real_, Q = NA_real_,
              g = NA_real_, r = NA_real_,
              ratio_delta_over_Q = NA_real_, ratio_Q_over_delta = NA_real_,
-             mean_pairwise_raw = NA_real_, mean_sum_norm = NA_real_))
+             mean_pairwise_raw = NA_real_))
   }
 
   D_norm <- D
@@ -46,7 +46,7 @@ quartet_stats <- function(D, normalize_for_Q = TRUE) {
              delta = NA_real_, Q = NA_real_,
              g = NA_real_, r = NA_real_,
              ratio_delta_over_Q = NA_real_, ratio_Q_over_delta = NA_real_,
-             mean_pairwise_raw = NA_real_, mean_sum_norm = NA_real_))
+             mean_pairwise_raw = NA_real_))
   }
 
   sums <- sort(c(S1, S2, S3), decreasing = TRUE)
@@ -63,13 +63,11 @@ quartet_stats <- function(D, normalize_for_Q = TRUE) {
   r <- m1 - m3
   ratio_delta_over_Q <- if (Q == 0) NA_real_ else delta / Q
   ratio_Q_over_delta <- if (delta == 0) NA_real_ else Q / delta
-  mean_sum_norm <- mean(c(S1, S2, S3))
 
   c(m1 = m1, m2 = m2, m3 = m3,
     delta = delta, Q = Q,
     g = g, r = r,
     ratio_delta_over_Q = ratio_delta_over_Q,
     ratio_Q_over_delta = ratio_Q_over_delta,
-    mean_pairwise_raw = mean_pairwise_raw,
-    mean_sum_norm = mean_sum_norm)
+    mean_pairwise_raw = mean_pairwise_raw)
 }

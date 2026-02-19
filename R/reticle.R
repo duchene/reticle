@@ -8,9 +8,10 @@
 #' @param x A sequence alignment. Can be a \code{phyDat} object, a
 #'   \code{DNAbin} or \code{AAbin} object (ape), a file path to a FASTA
 #'   file, or a character matrix of sequences.
-#' @param class_model A trained classification model (e.g. randomForest
-#'   or xgboost). If \code{NULL} (default), the bundled pre-trained model
-#'   is loaded via \code{\link{load_rf_model}}.
+#' @param class_model A trained \code{randomForest} classification model,
+#'   or a two-tier list with \code{$tier1}, \code{$tier2a}, \code{$tier2b}.
+#'   If \code{NULL} (default), the bundled pre-trained model is loaded
+#'   via \code{\link{load_rf_model}}.
 #' @param distance_method How to compute the distance matrix. One of:
 #'   \describe{
 #'     \item{\code{"logDet"}}{(Default) Log-determinant distance; robust to
@@ -60,7 +61,7 @@
 #' result <- reticle(my_phydat, distance_method = "model_test")
 #'
 #' # With a custom classifier
-#' result <- reticle(my_phydat, class_model = my_xgboost_model)
+#' result <- reticle(my_phydat, class_model = my_custom_model)
 #' }
 #'
 #' @export
